@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PropGuard: prop firm risk simulator</title>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1f5;--ink:#14213d;--line:#c5ccd8;--gold:#a87900;--red:#c23b3b;--green:#1f7a5a;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#111a2e;--ink:#e8ecf4;--line:#34415e;--gold:#e5b53b;--red:#ff7b72;--green:#5fd0a5;color-scheme:dark}}
+body{margin:0 auto;max-width:760px;padding:24px 16px;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif}
+h1{font-size:1rem;margin:0}h2{font-size:clamp(1.7rem,6vw,2.7rem);line-height:1.1;margin:24px 0}
+svg{width:100%;border-block:1px solid var(--line)}
+dl,form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px}
+dt{font-size:.85rem}dd{margin:0;font-size:1.3rem;font-weight:700}
+input{font:inherit;box-sizing:border-box;max-width:100%}input[type=number]{width:100%}
+</style>
+<h1>PropGuard</h1>
+<h2 id="verdict" aria-live="polite">Loading sample trades…</h2>
+<svg id="chart" viewBox="0 0 600 240" role="img" aria-label="Account balance with target and loss floor"></svg>
+<p>Gold is your balance, green the profit target, red the loss floor.</p>
+<p id="odds"></p>
+<dl id="stats"></dl>
+<form id="rules">
+  <label>Account size ($)<input type="number" name="size" value="10000" min="1"></label>
+  <label>Daily loss limit (%)<input type="number" name="dailyPct" value="5" step="0.5" min="0.5"></label>
+  <label>Maximum loss (%)<input type="number" name="maxPct" value="10" step="0.5" min="0.5"></label>
+  <label>Profit target (%)<input type="number" name="targetPct" value="8" step="0.5" min="0.5"></label>
+  <label><input type="checkbox" name="trailing"> Trailing loss floor</label>
+  <label>Your trades (CSV)<input type="file" id="file" accept=".csv"></label>
+</form>
+<script type="module">
+import { parseCSV, stats, evaluate, simulate } from './engine.js';
+const $ = id => document.getElementById(id);
+const form = $('rules');
+const money = n => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+const pct = n => (n * 100).toFixed(1) + '%';
+let trades = [];
+
+function render() {
+  const f = form.elements;
+  const rules = { trailing: f.trailing.checked };
+  for (const k of ['size', 'dailyPct', 'maxPct', 'targetPct']) rules[k] = Number(f[k].value);
+  if (!trades.length || !form.checkValidity()) return;
+  const r = evaluate(trades, rules), s = stats(trades), m = simulate(trades, rules);
+  $('verdict').textContent = r.status === 'open'
+    ? 'Still in play: no limit or target reached.'
+    : `${r.status === 'passed' ? 'Passed' : 'Failed'} on ${r.date}: hit the ${r.reason}.`;
+  const target = rules.size * (1 + rules.targetPct / 100);
+  const all = [...r.curve, ...r.floors, target];
+  const lo = Math.min(...all), hi = Math.max(...all);
+  const y = v => 230 - (v - lo) / (hi - lo || 1) * 220;
+  const line = (values, color) => `<polyline fill="none" stroke="var(--${color})" stroke-width="2.5" points="${
+    values.map((v, i) => `${i / Math.max(values.length - 1, 1) * 600},${y(v)}`).join(' ')}"/>`;
+  $('chart').innerHTML = line([target, target], 'green') +
+    line(r.floors.length > 1 ? r.floors : [r.floors[0], r.floors[0]], 'red') + line(r.curve, 'gold');
+  $('odds').textContent = `Across 2,000 simulated 60-day attempts: ${pct(m.passed)} pass, ${pct(m.failed)} fail, ${pct(m.open)} unfinished.`;
+  const rows = { 'Net result (all trades)': money(s.net), 'Win rate': pct(s.winRate),
+    'Profit factor': s.profitFactor.toFixed(2), 'Average per trade': money(s.expectancy),
+    'Largest drawdown': money(s.maxDrawdown), 'Trades': s.count };
+  $('stats').innerHTML = Object.entries(rows).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
+}
+
+function load(text) {
+  try {
+    const next = parseCSV(text);
+    if (!next.length) throw new Error('That file has no trades.');
+    trades = next;
+    render();
+  } catch (e) { $('verdict').textContent = e.message; }
+}
+form.addEventListener('input', e => { if (e.target.id !== 'file') render(); });
+$('file').addEventListener('change', async e => { if (e.target.files[0]) load(await e.target.files[0].text()); });
+fetch('sample-trades.csv').then(r => r.text()).then(load);
+</script>
+</html>
